@@ -1,20 +1,32 @@
 """Task builders and the reviewer's output schema."""
 
 from crewai import Agent, Task
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import get_settings
 
 
 class ReviewResult(BaseModel):
-    """Strict schema for the reviewer's JSON output."""
+    """Schema for the reviewer's JSON output.
+
+    Deliberately lenient where small local models drift: a float grade is
+    coerced to int, and a missing "pass" defaults to False — the loop
+    recomputes pass from the grade anyway.
+    """
 
     model_config = ConfigDict(populate_by_name=True)
 
     grade: int = Field(ge=0, le=100)
-    passed: bool = Field(alias="pass")
+    passed: bool = Field(default=False, alias="pass")
     issues: list[str] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+
+    @field_validator("grade", mode="before")
+    @classmethod
+    def _coerce_grade(cls, value):
+        if isinstance(value, float):
+            return int(round(value))
+        return value
 
 
 def build_code_task(

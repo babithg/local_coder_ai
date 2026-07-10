@@ -28,6 +28,9 @@ crew_codegen/
   tasks.py           # task builders (accept feedback params) + ReviewResult schema
   listener.py        # live token-stream listener (STREAM_VERBOSE=1)
   main.py            # CLI + iterative feedback loop
+  webapp.py          # Flask UI (python -m crew_codegen.webapp)
+  templates/
+    index.html       # single-page UI (polls /api/status)
 requirements.txt
 README.md
 ```
@@ -82,6 +85,8 @@ the LiteRT-LM setup above.
 | `MAX_ITERATIONS`  | `3`                           | Max program→review loops         |
 | `PASS_GRADE`      | `80`                          | Grade needed to pass review      |
 | `STREAM_VERBOSE`  | `0`                           | `1` = print streamed tokens live |
+| `WEB_HOST`        | `127.0.0.1`                   | Flask UI bind address            |
+| `WEB_PORT`        | `5000`                        | Flask UI port                    |
 
 ## 4. Run
 
@@ -96,6 +101,19 @@ python -m crew_codegen
 $env:STREAM_VERBOSE = "1"    # Linux: export STREAM_VERBOSE=1
 python -m crew_codegen "write a fizzbuzz function with type hints"
 ```
+
+## Web UI
+
+```powershell
+python -m crew_codegen.webapp
+# then open http://127.0.0.1:5000
+```
+
+Enter a requirement, press **Generate code**, and watch the iterations appear
+live: each row shows the grade, pass/fail, and the reviewer's notes; the final
+code is shown with a copy button and also saved to `output/solution.py`. One
+job runs at a time (it is a local single-user tool); reloading the page
+re-attaches to a running job.
 
 ## Example run (expected output)
 

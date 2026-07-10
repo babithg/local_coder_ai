@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crew_codegen</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #181b24; --border: #2a2f3d;
+    --text: #e6e8ee; --muted: #9aa1b2; --accent: #6ea8fe;
+    --ok: #3fb27f; --bad: #e05d5d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1rem; background: var(--bg); color: var(--text);
+    font-family: system-ui, "Segoe UI", sans-serif; line-height: 1.5;
+  }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  .sub { color: var(--muted); font-size: .85rem; margin-bottom: 1.5rem; }
+  textarea {
+    width: 100%; min-height: 90px; padding: .75rem; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    font: inherit; resize: vertical;
+  }
+  button {
+    margin-top: .75rem; padding: .55rem 1.4rem; border-radius: 8px; border: none;
+    background: var(--accent); color: #0b1020; font-weight: 600; font-size: .95rem;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin: 1rem 0; color: var(--muted); min-height: 1.5em; }
+  #status .spin { display: inline-block; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .error { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; margin: .5rem 0 1rem; font-size: .9rem; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; }
+  .pass { color: var(--ok); font-weight: 600; }
+  .fail { color: var(--bad); font-weight: 600; }
+  details { margin: .25rem 0; }
+  summary { cursor: pointer; color: var(--muted); }
+  ul { margin: .25rem 0; padding-left: 1.25rem; color: var(--muted); font-size: .88rem; }
+  .codewrap { position: relative; }
+  pre {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 1rem; overflow-x: auto; font-size: .85rem;
+  }
+  #copy {
+    position: absolute; top: .5rem; right: .5rem; margin: 0;
+    padding: .25rem .7rem; font-size: .8rem; background: var(--border); color: var(--text);
+  }
+  section { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>crew_codegen</h1>
+  <div class="sub">programmer + reviewer agents on local {{ settings.llm_model }} &middot; max {{ settings.max_iterations }} iterations &middot; pass at {{ settings.pass_grade }}/100</div>
+
+  <textarea id="req" placeholder="Describe what the code should do, e.g. write a function that parses ISO dates from a log file..."></textarea>
+  <button id="run">Generate code</button>
+
+  <div id="status"></div>
+
+  <section id="results">
+    <table>
+      <thead><tr><th>Iteration</th><th>Grade</th><th>Result</th><th>Feedback</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="codewrap">
+      <pre><code id="code"></code></pre>
+      <button id="copy">Copy</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let timer = null;
+
+function esc(s) {
+  return s.replace(/[&<>]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
+}
+
+function feedbackCell(entry) {
+  const items = entry.issues.concat(entry.suggestions);
+  if (!items.length) return "&mdash;";
+  return `<details><summary>${items.length} note(s)</summary><ul>` +
+    items.map((i) => `<li>${esc(i)}</li>`).join("") + "</ul></details>";
+}
+
+function render(job) {
+  const phases = {
+    starting: "starting up",
+    programming: "programmer is writing code",
+    reviewing: "reviewer is grading",
+    reviewed: "iteration finished",
+  };
+  if (job.status === "running") {
+    $("status").innerHTML =
+      `<span class="spin">&#9696;</span> Iteration ${job.iteration || 1}: ` +
+      (phases[job.phase] || job.phase) + "&hellip; (a local model can take a few minutes)";
+  } else if (job.status === "error") {
+    $("status").innerHTML = `<span class="error">Failed: ${esc(job.error || "unknown error")}</span>`;
+  } else if (job.status === "done") {
+    const last = job.history[job.history.length - 1];
+    const verdict = last && last.pass
+      ? `<span class="pass">accepted (grade ${last.grade})</span>`
+      : `<span class="fail">max iterations reached (best effort shown)</span>`;
+    $("status").innerHTML = `Done in ${job.history.length} iteration(s) &mdash; ${verdict}. Saved to output/solution.py`;
+  }
+
+  $("rows").innerHTML = job.history.map((e) =>
+    `<tr><td>${e.iteration}</td><td>${e.grade}</td>` +
+    `<td class="${e.pass ? "pass" : "fail"}">${e.pass ? "PASS" : "FAIL"}</td>` +
+    `<td>${feedbackCell(e)}</td></tr>`).join("");
+
+  if (job.history.length) {
+    $("results").style.display = "block";
+    $("code").textContent = job.history[job.history.length - 1].code;
+  }
+}
+
+async function poll() {
+  const job = await (await fetch("/api/status")).json();
+  render(job);
+  if (job.status !== "running") {
+    clearInterval(timer);
+    timer = null;
+    $("run").disabled = false;
+  }
+}
+
+$("run").addEventListener("click", async () => {
+  const requirement = $("req").value.trim();
+  if (!requirement) { $("status").innerHTML = '<span class="error">Enter a requirement first.</span>'; return; }
+  $("run").disabled = true;
+  $("rows").innerHTML = "";
+  $("results").style.display = "none";
+  $("status").textContent = "Submitting…";
+  const res = await fetch("/api/run", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({requirement}),
+  });
+  if (!res.ok) {
+    const err = (await res.json()).error || res.statusText;
+    $("status").innerHTML = `<span class="error">${esc(err)}</span>`;
+    $("run").disabled = false;
+    return;
+  }
+  timer = setInterval(poll, 2000);
+});
+
+$("copy").addEventListener("click", () => {
+  navigator.clipboard.writeText($("code").textContent);
+  $("copy").textContent = "Copied";
+  setTimeout(() => { $("copy").textContent = "Copy"; }, 1500);
+});
+
+// Re-attach to a job that is already running (e.g. page reload).
+poll().catch(() => {});
+</script>
+</body>
+</html>

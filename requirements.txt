@@ -1,4 +1,5 @@
 crewai>=0.100
+flask>=3.0
 litellm>=1.70
 pydantic>=2.6
 pydantic-settings>=2.2

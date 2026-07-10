@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     pass_grade: int = Field(default=80, alias="PASS_GRADE")
     stream_verbose: bool = Field(default=False, alias="STREAM_VERBOSE")
 
+    web_host: str = Field(default="127.0.0.1", alias="WEB_HOST")
+    web_port: int = Field(default=5000, alias="WEB_PORT")
+
 
 @lru_cache
 def get_settings() -> Settings:

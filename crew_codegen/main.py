@@ -11,6 +11,7 @@ import logging
 import re
 import time
 from pathlib import Path
+from typing import Callable
 
 from crewai import Agent, Crew, Process
 from pydantic import ValidationError
@@ -87,57 +88,90 @@ def run_review(
     )
 
 
-def run_loop(requirement: str) -> None:
+# One listener for the process lifetime: the CrewAI event bus is global, so a
+# listener per generate() call would stack duplicate handlers across web runs.
+_listener: TokenStreamListener | None = None
+
+
+def _get_listener() -> TokenStreamListener:
+    global _listener
+    if _listener is None:
+        _listener = TokenStreamListener({})
+    return _listener
+
+
+def generate(
+    requirement: str,
+    on_event: Callable[..., None] | None = None,
+) -> list[dict]:
+    """Run the program -> review loop and return the iteration history.
+
+    on_event, if given, is called with keyword args (phase, iteration, entry)
+    as the loop progresses: phase is "programming", "reviewing" or "reviewed";
+    entry is the finished iteration's history dict (only for "reviewed").
+    """
+    notify = on_event or (lambda **kwargs: None)
     settings = get_settings()
     llm = make_llm()
     programmer = build_programmer_agent(llm)
     reviewer = build_reviewer_agent(llm)
-    listener = TokenStreamListener(
+    listener = _get_listener()
+    listener.agent_names.update(
         {str(programmer.id): "programmer", str(reviewer.id): "reviewer"}
     )
 
     history: list[dict] = []
     previous_code: str | None = None
     feedback: ReviewResult | None = None
-    accepted_code: str | None = None
 
     for iteration in range(1, settings.max_iterations + 1):
         logger.info("--- Iteration %d/%d ---", iteration, settings.max_iterations)
 
+        notify(phase="programming", iteration=iteration)
         code_task = build_code_task(programmer, requirement, previous_code, feedback)
         code_result = run_single_task(programmer, code_task, listener)
         code = strip_code_fences(
             getattr(code_result, "raw", None) or str(code_result)
         )
 
+        notify(phase="reviewing", iteration=iteration)
         review = run_review(reviewer, requirement, code, listener)
         logger.info(
             "Iteration %d review: grade=%d pass=%s issues=%d",
             iteration, review.grade, review.passed, len(review.issues),
         )
 
-        history.append(
-            {
-                "iteration": iteration,
-                "code": code,
-                "grade": review.grade,
-                "pass": review.passed,
-                "issues": review.issues,
-                "suggestions": review.suggestions,
-            }
-        )
-        accepted_code = code
+        entry = {
+            "iteration": iteration,
+            "code": code,
+            "grade": review.grade,
+            "pass": review.passed,
+            "issues": review.issues,
+            "suggestions": review.suggestions,
+        }
+        history.append(entry)
+        notify(phase="reviewed", iteration=iteration, entry=entry)
         if review.passed:
             break
         previous_code, feedback = code, review
 
     logger.info("Finished after %d iteration(s)", len(history))
+    return history
 
+
+def save_outputs(history: list[dict]) -> None:
+    """Write the last iteration's code and the full history to ./output."""
     OUTPUT_DIR.mkdir(exist_ok=True)
-    (OUTPUT_DIR / "solution.py").write_text(accepted_code or "", encoding="utf-8")
+    accepted_code = history[-1]["code"] if history else ""
+    (OUTPUT_DIR / "solution.py").write_text(accepted_code, encoding="utf-8")
     (OUTPUT_DIR / "review_history.json").write_text(
         json.dumps(history, indent=2), encoding="utf-8"
     )
+
+
+def run_loop(requirement: str) -> None:
+    history = generate(requirement)
+    save_outputs(history)
 
     print("\n\n=== Summary ===")
     print(f"{'Iteration':>9} | {'Grade':>5} | Result")

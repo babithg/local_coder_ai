@@ -12,3 +12,4 @@ wheels/
 # Local config and generated output
 .env
 output/
+.claude/settings.local.json
